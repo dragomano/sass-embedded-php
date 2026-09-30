@@ -12,8 +12,11 @@ result*
 coverage/
 vendor/
 node_modules/
-examples/
 spec/
 
 style.scss
 test.php
+
+*.md
+!README*.md
+!benchmark.md

@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 use Bugo\Sass\CompilerInterface;
 use Bugo\Sass\EmbeddedCompiler;
+use Bugo\Sass\Exception;
+use Bugo\Sass\LogEvent;
 use Bugo\Sass\Options;
-use Random\RandomException;
+use Bugo\Sass\ProtocolException;
 
 $specDir = getenv('SASS_SPEC_DIR') ?: dirname(__DIR__, 2) . '/spec';
 
@@ -24,33 +26,22 @@ if (getenv('RUN_SASS_SPEC') && is_dir($specDir)) {
                     continue;
                 }
 
-                it('checks ' . $relative, function () use ($compiler, $testCases) {
+                it('checks ' . $relative, function () use ($compiler, $testCases, $specDir) {
                     $failures = [];
 
-                    foreach ($testCases as [$testName, $inputRelPath, $inputSource, $expectedCss, $supportFiles]) {
-                        if ($supportFiles === [] && hasExternalDependency($inputSource)) {
-                            continue;
-                        }
-
-                        try {
-                            $actualCss = $supportFiles === []
-                                ? $compiler->compileString(
-                                    $inputSource,
-                                    str_ends_with($inputRelPath, '.sass') ? new Options(syntax: 'indented') : null,
-                                )
-                                : compileWithSupportFiles($compiler, $inputRelPath, $inputSource, $supportFiles);
-                        } catch (Throwable $e) {
-                            $failures[] = "$testName — Exception: " . $e->getMessage();
-
-                            continue;
-                        }
-
-                        $actualNorm   = normalizeCss($actualCss);
-                        $expectedNorm = normalizeCss($expectedCss);
-
-                        if ($actualNorm !== $expectedNorm) {
-                            $failures[] = "$testName\nExpected:\n$expectedNorm\nActual:\n$actualNorm";
-                        }
+                    foreach ($testCases as [$relative, $inputSource, $expectedCss, $expectedWarning, $expectedError]) {
+                        array_push(
+                            $failures,
+                            ...checkSpecCase(
+                                $compiler,
+                                $specDir,
+                                $relative,
+                                $inputSource,
+                                $expectedCss,
+                                $expectedWarning,
+                                $expectedError,
+                            ),
+                        );
                     }
 
                     expect($failures)->toBeEmpty(
@@ -130,25 +121,14 @@ function collectSpecFilesGrouped(string $specDir): array
  * Parses an HRX file and returns compilable SCSS/Sass test cases.
  *
  * A "base" is the directory that directly contains an input.scss or
- * input.sass file. Everything nested underneath that directory in the HRX
- * archive (partials, files imported via directory-index resolution, etc.)
- * is collected as a "support file" for that test, no matter how deeply
- * nested it is — sass-spec fixtures routinely import from subdirectories
- * (e.g. `@import "dir"` resolving to `dir/index.scss`), so matching only
- * entries that share the *exact* dirname of input.scss misses those files.
+ * input.sass file. The base directory name decides which warning and error
+ * expectations belong to which test, and the dart-sass-specific CSS output
+ * is preferred when the spec provides one.
  *
- * Support files are keyed by their path relative to the spec root, and the
- * input is referenced by its full path relative to the spec root as well.
- * This mirrors the on-disk layout of sass-spec so that relative imports
- * that climb up with `../` (e.g. `@import "../14_imports/b.scss"`) and
- * spec-root-based `@use` paths resolve exactly like they do in the real
- * suite, instead of being flattened into a single temp directory.
- *
- * @return list<array{0: string, 1: string, 2: string, 3: string, 4: array<string, string>}>
- *         [testName, inputRelPath, inputSource, expectedCss, supportFiles]
- *         inputRelPath is the entry file path relative to the spec root
- *         (e.g. "core_functions/meta/module_functions/multiple/input.scss");
- *         supportFiles maps a path relative to the spec root to its content.
+ * @return list<array{0: string, 1: string, 2: string, 3: ?string, 4: ?string}>
+ *         [relativePath, inputSource, expectedCss, expectedWarning, expectedError]
+ *         relativePath is the entry file path relative to the spec root
+ *         (e.g. "core_functions/meta/module_functions/multiple/input.scss").
  */
 function parseSpecFile(string $hxrPath, string $specDir): array
 {
@@ -169,11 +149,8 @@ function parseSpecFile(string $hxrPath, string $specDir): array
         $byBase[$base][$name] = $entryContent;
     }
 
-    $specRoot  = rtrim(str_replace('\\', '/', realpath($specDir) ?: $specDir), '/');
-    $hrxPrefix = trim(substr(str_replace('\\', '/', $hxrPath), strlen($specRoot)), '/');
-    $hrxPrefix = substr($hrxPrefix, 0, -4);
-
-    $tests = [];
+    $prefix = hrxPrefix($hxrPath, $specDir);
+    $tests  = [];
 
     foreach ($byBase as $base => $files) {
         if (isset($files['options.yml']) && str_contains($files['options.yml'], ':todo:')) {
@@ -201,193 +178,280 @@ function parseSpecFile(string $hxrPath, string $specDir): array
         }
 
         // Prefer the dart-sass-specific expectation when the spec provides one.
-        $expected = $files['output-dart-sass.css'] ?? $files['output.css'] ?? null;
+        $expectedCss     = $files['output-dart-sass.css'] ?? $files['output.css'] ?? null;
+        $expectedWarning = $files['warning'] ?? null;
+        $expectedError   = $files['error'] ?? null;
 
-        if ($expected === null) {
-            // Error spec (expects a compile failure) or otherwise unsupported — skip.
+        if ($expectedCss === null && $expectedWarning === null && $expectedError === null) {
+            // Nothing this harness can verify — skip.
             continue;
         }
 
-        $relBase      = $base === '' ? $hrxPrefix : ($hrxPrefix === '' ? $base : $hrxPrefix . '/' . $base);
-        $inputRelPath = $relBase === '' ? $inputName : $relBase . '/' . $inputName;
-        $support      = [];
+        $relBase  = $base === '' ? $prefix : ($prefix === '' ? $base : $prefix . '/' . $base);
+        $relative = $relBase === '' ? $inputName : $relBase . '/' . $inputName;
 
-        foreach ($entries as $entryPath => $entryContent) {
-            if (isMetaFileName($entryPath) || isSpecInputFileName($entryPath)) {
-                continue;
-            }
-
-            $fullPath = $hrxPrefix === '' ? $entryPath : $hrxPrefix . '/' . $entryPath;
-
-            if ($fullPath === $inputRelPath) {
-                continue;
-            }
-
-            $support[$fullPath] = $entryContent;
-        }
-
-        $tests[] = [$inputRelPath, $inputRelPath, $input, $expected, $support];
+        $tests[] = [$relative, $input, $expectedCss ?? '', $expectedWarning, $expectedError];
     }
 
     return $tests;
 }
 
 /**
- * Filenames that carry spec metadata rather than compilable Sass sources
- * (warnings, errors, implementation-specific variants, per-directory config).
+ * The path of an HRX archive relative to the spec root, without the .hrx
+ * extension — every entry inside it lives under this prefix both in the
+ * official suite layout and in the materialized spec tree.
  */
-function isMetaFileName(string $relativePath): bool
+function hrxPrefix(string $hxrPath, string $specDir): string
 {
-    $lastSlash = strrpos($relativePath, '/');
-    $basename  = $lastSlash !== false ? substr($relativePath, $lastSlash + 1) : $relativePath;
+    $specRoot = rtrim(str_replace('\\', '/', realpath($specDir) ?: $specDir), '/');
+    $prefix   = trim(substr(str_replace('\\', '/', $hxrPath), strlen($specRoot)), '/');
 
-    if ($basename === 'options.yml') {
-        return true;
-    }
-
-    return (bool) preg_match('/^(warning|error|output)(-[\w.]+)?(\.css)?$/', $basename);
+    return substr($prefix, 0, -4);
 }
 
 /**
- * Whether the entry is a spec input file (input.scss or input.sass) of any
- * base directory. Such files are never imported by other tests, so they
- * must not be written into the temp tree as support files.
- */
-function isSpecInputFileName(string $relativePath): bool
-{
-    $lastSlash = strrpos($relativePath, '/');
-    $basename  = $lastSlash !== false ? substr($relativePath, $lastSlash + 1) : $relativePath;
-
-    return $basename === 'input.scss' || $basename === 'input.sass';
-}
-
-/**
- * Compiles an input file that needs on-disk support files (partials pulled
- * in via @use/@import/@forward, including directory-index imports).
+ * Materializes every HRX archive in the spec into a single throwaway
+ * directory tree that mirrors the on-disk layout the official sass-spec
+ * runner compiles from. Imports shared between archives (spec-root based
+ * `@use` paths like `core_functions/color/utils`, sibling partials pulled
+ * in with `../`) then resolve exactly like they do in the real suite —
+ * per-archive temp trees cannot provide that.
  *
- * The Compiler class has no way to compile from an in-memory virtual
- * filesystem, so the input and its support files are written to a
- * throwaway temp directory that mirrors the on-disk layout of the spec:
- * every file is placed at its path relative to the spec root. This lets
- * relative imports that climb up with `../` and spec-root-based `@use`
- * paths resolve exactly like they do in the real suite. The temp directory
- * itself is passed as a load path so spec-root-relative imports work too.
- * @throws RandomException
+ * The tree is built once per test process and removed when it exits.
+ *
+ * @param string $specDir
+ * @return string Absolute path of the materialized tree
  */
-function compileWithSupportFiles(
-    CompilerInterface $compiler,
-    string $inputRelPath,
-    string $inputSource,
-    array $supportFiles,
-): string {
-    $tempDir = createTempSpecDir();
-
-    try {
-        writeVirtualFiles($tempDir, $supportFiles);
-        $entryPath = $tempDir . '/' . $inputRelPath;
-        $entryDir  = dirname($entryPath);
-
-        if (! is_dir($entryDir)) {
-            mkdir($entryDir, 0777, true);
-        }
-
-        file_put_contents($entryPath, $inputSource);
-
-        return $compiler->compileFile($entryPath, new Options(loadPaths: [$tempDir]));
-    } finally {
-        removeDirectory($tempDir);
-    }
-}
-
-/**
- * @throws RandomException
- */
-function createTempSpecDir(): string
+function specTreeDir(string $specDir): string
 {
-    $dir = sys_get_temp_dir() . '/sass-spec-' . bin2hex(random_bytes(8));
+    static $trees = [];
 
-    mkdir($dir, 0777, true);
-
-    return $dir;
-}
-
-/**
- * @param array<string, string> $files Relative path => content
- */
-function writeVirtualFiles(string $baseDir, array $files): void
-{
-    foreach ($files as $relativePath => $fileContent) {
-        $target    = $baseDir . '/' . $relativePath;
-        $targetDir = dirname($target);
-
-        if (! is_dir($targetDir)) {
-            mkdir($targetDir, 0777, true);
-        }
-
-        file_put_contents($target, $fileContent);
-    }
-}
-
-function removeDirectory(string $dir): void
-{
-    if (! is_dir($dir)) {
-        return;
+    if (isset($trees[$specDir])) {
+        return $trees[$specDir];
     }
 
-    $items = new RecursiveIteratorIterator(
-        new RecursiveDirectoryIterator($dir, RecursiveDirectoryIterator::SKIP_DOTS),
-        RecursiveIteratorIterator::CHILD_FIRST,
+    $tree = sys_get_temp_dir() . '/sass-spec-tree-' . getmypid();
+    removeDirectory($tree);
+    mkdir($tree, 0777, true);
+
+    $iterator = new RecursiveIteratorIterator(
+        new RecursiveDirectoryIterator($specDir, RecursiveDirectoryIterator::SKIP_DOTS),
     );
 
-    /** @var SplFileInfo $item */
-    foreach ($items as $item) {
-        $item->isDir() ? rmdir($item->getPathname()) : unlink($item->getPathname());
-    }
+    $specRoot = rtrim(str_replace('\\', '/', realpath($specDir) ?: $specDir), '/');
 
-    rmdir($dir);
-}
+    /** @var SplFileInfo $file */
+    foreach ($iterator as $file) {
+        $realPath = $file->getRealPath() ?: $file->getPathname();
 
-/**
- * Parses HRX content into a map of virtual path => file content.
- *
- * @return array<string, string>
- */
-function parseHrxEntries(string $content): array
-{
-    // HRX fixtures may use CRLF separators, while individual CR characters are test data.
-    $content      = str_replace("\r\n", "\n", $content);
-    $lines        = explode("\n", $content);
-    $files        = [];
-    $currentPath  = null;
-    $currentLines = [];
+        if ($file->getExtension() !== 'hrx') {
+            // The spec root also holds loose partials shared between archives
+            // (e.g. core_functions/list/_utils.scss) — copy them verbatim.
+            $target = $tree . '/' . substr(str_replace('\\', '/', $realPath), strlen($specRoot) + 1);
 
-    foreach ($lines as $line) {
-        $trimmed = ltrim($line);
-
-        if (str_starts_with($trimmed, '<===>')) {
-            if ($currentPath !== null && $currentPath !== '') {
-                $files[$currentPath] = implode("\n", $currentLines);
+            if (! is_dir(dirname($target))) {
+                mkdir(dirname($target), 0777, true);
             }
 
-            $path = trim(substr($line, 5));
+            copy($realPath, $target);
 
-            if ($path === '' || $path === 'README.md') {
-                $currentPath = null;
-            } else {
-                $currentPath = $path;
+            continue;
+        }
+
+        $prefix = hrxPrefix($realPath, $specDir);
+        $subDir = $prefix === '' ? '' : $prefix . '/';
+
+        foreach (parseHrxEntries((string) file_get_contents($realPath)) as $path => $content) {
+            if (str_ends_with($path, 'README.md')) {
+                continue;
             }
 
-            $currentLines = [];
-        } elseif ($currentPath !== null) {
-            $currentLines[] = $line;
+            $target = $tree . '/' . $subDir . $path;
+
+            if (! is_dir(dirname($target))) {
+                mkdir(dirname($target), 0777, true);
+            }
+
+            file_put_contents($target, $content);
         }
     }
 
-    if ($currentPath !== null && $currentPath !== '') {
-        $files[$currentPath] = implode("\n", $currentLines);
+    register_shutdown_function(static fn() => removeDirectory($tree));
+
+    return $trees[$specDir] = $tree;
+}
+
+/**
+ * Compiles an entry file from the materialized spec tree.
+ *
+ * The tree root is passed as a load path so spec-root-relative imports
+ * work, and verbose mode keeps Dart Sass from collapsing repetitive
+ * deprecation warnings into a summary line the spec expectations never
+ * contain. Warning messages are collected through the compiler's log
+ * handler and have the absolute entry-directory prefix stripped, so stack
+ * traces read relative to the input's directory just like the sass-spec
+ * expectations.
+ *
+ * @param list<string> $warningLines
+ */
+function compileFromSpecTree(
+    CompilerInterface $compiler,
+    string $specDir,
+    string $relative,
+    array &$warningLines,
+): string {
+    $tree      = specTreeDir($specDir);
+    $entryPath = $tree . '/' . $relative;
+
+    // Dart Sass resolves the file to its real location before printing it
+    // (/tmp is a symlink on macOS), so the prefix to strip must be real too.
+    $entryDir = str_replace('\\', '/', dirname(realpath($entryPath) ?: $entryPath));
+
+    $compiler->setLogHandler(static function (LogEvent $event) use (&$warningLines, $entryDir): void {
+        $warningLines[] = normalizeStackPaths($event->formatted, $entryDir);
+    });
+
+    try {
+        return $compiler->compileFile($entryPath, new Options(loadPaths: [$tree], verbose: true));
+    } catch (ProtocolException $e) {
+        throw $e;
+    } catch (Exception $e) {
+        // The tree outlives this compilation, but failure messages must not
+        // carry absolute machine-specific paths either.
+        throw new Exception(normalizeStackPaths($e->getMessage(), $entryDir), 0, $e);
+    }
+}
+
+/**
+ * Compiles one spec case from the materialized tree and checks every
+ * expectation the spec provides for it.
+ *
+ * @param ?string $expectedWarning
+ * @param ?string $expectedError
+ * @return list<string> Human-readable diffs, one per broken expectation.
+ */
+function checkSpecCase(
+    CompilerInterface $compiler,
+    string $specDir,
+    string $relative,
+    string $inputSource,
+    string $expectedCss,
+    ?string $expectedWarning,
+    ?string $expectedError,
+): array {
+    $warningLines = [];
+
+    try {
+        $actualCss = compileFromSpecTree($compiler, $specDir, $relative, $warningLines);
+    } catch (Throwable $e) {
+        return specErrorFailures($relative, $expectedError, $warningLines, $e);
     }
 
-    return $files;
+    if ($expectedError !== null) {
+        return ["$relative — expected a compilation error, but compilation succeeded"];
+    }
+
+    $failures = [];
+
+    $actualCss   = normalizeCss($actualCss);
+    $expectedCss = normalizeCss($expectedCss);
+
+    if ($actualCss !== $expectedCss) {
+        $failures[] = "$relative\nExpected:\n$expectedCss\nActual:\n$actualCss";
+    }
+
+    if ($expectedWarning !== null) {
+        $actualWarning   = normalizeDiagnostic(implode("\n\n", $warningLines));
+        $expectedWarning = normalizeDiagnostic($expectedWarning);
+
+        if ($actualWarning !== $expectedWarning) {
+            $failures[] = "$relative\nExpected warning:\n$expectedWarning\nActual warning:\n$actualWarning";
+        }
+    }
+
+    return $failures;
+}
+
+/**
+ * Compares a failed compilation against the spec's error expectation.
+ *
+ * The spec's error file mirrors the CLI's stderr: any warnings and
+ * deprecations emitted before the failure, then the error itself. An empty
+ * error file only demands that compilation fails; an exception that is not
+ * a Sass language error (or a failed compile where no error was expected)
+ * is reported verbatim.
+ *
+ * @param list<string> $warningLines
+ * @return list<string>
+ */
+function specErrorFailures(string $relative, ?string $expectedError, array $warningLines, Throwable $e): array
+{
+    if ($expectedError === null || ! $e instanceof Exception || $e instanceof ProtocolException) {
+        return ["$relative — Exception: " . $e->getMessage()];
+    }
+
+    $expectedError = normalizeDiagnostic($expectedError);
+
+    if ($expectedError === '') {
+        return [];
+    }
+
+    $actualError = normalizeDiagnostic(implode("\n\n", [...$warningLines, $e->getMessage()]));
+
+    if ($actualError === $expectedError) {
+        return [];
+    }
+
+    return ["$relative\nExpected error:\n$expectedError\nActual error:\n$actualError"];
+}
+
+/**
+ * Rewrites the absolute entry-directory prefix that Dart Sass prints in
+ * stack traces and messages of file-based compilations, so paths read
+ * relative to the input's directory exactly like sass-spec expectations
+ * (e.g. `D:\tmp\sass-spec-tree-4a...\input.scss 1:1` becomes
+ * `input.scss 1:1`). Only whitespace-delimited tokens following the prefix
+ * are treated as paths — backslashes elsewhere (escaped characters in code
+ * frames) stay untouched.
+ */
+function normalizeStackPaths(string $formatted, string $entryDir): string
+{
+    $nativeDir = str_replace('/', '\\', $entryDir);
+
+    foreach ([$entryDir, $nativeDir] as $prefix) {
+        $offset = 0;
+
+        while (($pos = strpos($formatted, $prefix, $offset)) !== false) {
+            $tailStart = $pos + strlen($prefix);
+            $end       = $tailStart + strcspn($formatted, " \n\r\t", $tailStart);
+            $tail      = str_replace('\\', '/', substr($formatted, $tailStart, $end - $tailStart));
+
+            $formatted = substr($formatted, 0, $tailStart) . $tail . substr($formatted, $end);
+            $offset    = $tailStart + strlen($tail);
+        }
+    }
+
+    return rtrim(str_replace([$entryDir . '/', $nativeDir . '\\', $nativeDir . '/'], '', $formatted));
+}
+
+/**
+ * Canonicalizes diagnostic output (warnings and error messages) for
+ * comparison: Dart Sass renders code frames with Unicode box-drawing
+ * characters for some errors and with ASCII for others, and the spec files
+ * mix both styles, so both sides are folded to the ASCII variant; legacy
+ * spec trees record @debug output with the path as passed to the CLI while
+ * modern ones use the bare file name, so directory prefixes in DEBUG lines
+ * are dropped on both sides; blank line runs are collapsed like in CSS.
+ */
+function normalizeDiagnostic(string $text): string
+{
+    $text = (string) preg_replace(
+        '/^[^\n:]*[\/\\\\]([\w.-]+\.(?:scss|sass)):(\d+) DEBUG:/m',
+        '$1:$2 DEBUG:',
+        $text,
+    );
+
+    return normalizeCss(strtr($text, ['╷' => ',', '╵' => '\'', '│' => '|']));
 }
 
 function normalizeCss(string $css): string
@@ -465,44 +529,6 @@ function hasRecursiveSelfReference(string $input): bool
 }
 
 /**
- * Checks whether the SCSS input references external files via @use, @import or @forward.
- * Built-in sass:* modules are allowed.
- */
-function hasExternalDependency(string $input): bool
-{
-    $lines      = explode("\n", $input);
-    $directives = ['@use', '@import', '@forward'];
-
-    foreach ($lines as $line) {
-        $trimmed = ltrim($line);
-
-        if (str_starts_with($trimmed, '//') || str_starts_with($trimmed, '/*')) {
-            continue;
-        }
-
-        foreach ($directives as $directive) {
-            $directiveLen = strlen($directive);
-
-            if (! str_starts_with($trimmed, $directive . ' ') && ! str_starts_with($trimmed, $directive . "\t")) {
-                continue;
-            }
-
-            $rest = ltrim(substr($trimmed, $directiveLen));
-
-            if (str_starts_with($rest, '"sass:') || str_starts_with($rest, "'sass:")) {
-                continue 2;
-            }
-
-            if (str_starts_with($rest, '"') || str_starts_with($rest, "'")) {
-                return true;
-            }
-        }
-    }
-
-    return false;
-}
-
-/**
  * Checks whether the SCSS input contains @extend directives
  * which can cause catastrophic backtracking / OOM in the compiler.
  */
@@ -523,4 +549,66 @@ function hasExtendDirective(string $input): bool
     }
 
     return false;
+}
+
+/**
+ * Parses HRX content into a map of virtual path => file content.
+ *
+ * @return array<string, string>
+ */
+function parseHrxEntries(string $content): array
+{
+    // HRX fixtures may use CRLF separators, while individual CR characters are test data.
+    $content      = str_replace("\r\n", "\n", $content);
+    $lines        = explode("\n", $content);
+    $files        = [];
+    $currentPath  = null;
+    $currentLines = [];
+
+    foreach ($lines as $line) {
+        $trimmed = ltrim($line);
+
+        if (str_starts_with($trimmed, '<===>')) {
+            if ($currentPath !== null && $currentPath !== '') {
+                $files[$currentPath] = implode("\n", $currentLines);
+            }
+
+            $path = trim(substr($line, 5));
+
+            if ($path === '' || $path === 'README.md') {
+                $currentPath = null;
+            } else {
+                $currentPath = $path;
+            }
+
+            $currentLines = [];
+        } elseif ($currentPath !== null) {
+            $currentLines[] = $line;
+        }
+    }
+
+    if ($currentPath !== null && $currentPath !== '') {
+        $files[$currentPath] = implode("\n", $currentLines);
+    }
+
+    return $files;
+}
+
+function removeDirectory(string $dir): void
+{
+    if (! is_dir($dir)) {
+        return;
+    }
+
+    $items = new RecursiveIteratorIterator(
+        new RecursiveDirectoryIterator($dir, RecursiveDirectoryIterator::SKIP_DOTS),
+        RecursiveIteratorIterator::CHILD_FIRST,
+    );
+
+    /** @var SplFileInfo $item */
+    foreach ($items as $item) {
+        $item->isDir() ? rmdir($item->getPathname()) : unlink($item->getPathname());
+    }
+
+    rmdir($dir);
 }

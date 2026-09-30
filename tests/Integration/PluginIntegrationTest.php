@@ -75,7 +75,8 @@ function createLinuxFixtureArchive(string $tmpDir): string
     $archivePath = $tmpDir . '/dart-sass-fixture.tar.gz';
 
     $process = new Process(
-        ['tar', '-czf', $archivePath, '-C', $tmpDir . '/fixture-source', 'dart-sass'],
+        ['tar', '-czf', 'dart-sass-fixture.tar.gz', '-C', 'fixture-source', 'dart-sass'],
+        $tmpDir,
     );
     $process->run();
 

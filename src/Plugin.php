@@ -326,7 +326,7 @@ class Plugin implements PluginInterface, EventSubscriberInterface
 
     protected function createTarProcess(string $archivePath, string $targetDir): Process
     {
-        return new Process(['tar', '-xzf', $archivePath, '-C', $targetDir]);
+        return new Process(['tar', '-xzf', basename($archivePath)], $targetDir);
     }
 
     protected function flattenExtractedSass(string $targetDir): void

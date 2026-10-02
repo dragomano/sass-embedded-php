@@ -44,14 +44,23 @@ require __DIR__ . '/vendor/autoload.php';
 use Bugo\Sass\EmbeddedCompiler;
 use Bugo\Sass\Options;
 
+$sources = [
+    '$color: red; body { color: $color; }',
+    '.alert { color: mix(red, yellow, 50%); }',
+];
+
 $compiler = new EmbeddedCompiler(
     options: new Options(style: 'compressed')
 );
 
 try {
+    $results = [];
+
     foreach ($sources as $source) {
         $results[] = $compiler->compileString($source);
     }
+
+    echo implode("\n", $results);
 } finally {
     $compiler->close();
 }
@@ -74,6 +83,7 @@ $compiler = new EmbeddedCompiler();
 
 try {
     $css = $compiler->compileFile(__DIR__ . '/assets/app.scss');
+
     file_put_contents(__DIR__ . '/assets/app.css', $css);
 } finally {
     $compiler->close();
@@ -92,7 +102,8 @@ require __DIR__ . '/vendor/autoload.php';
 use Bugo\Sass\Compiler;
 
 $compiler = new Compiler();
-$css      = $compiler->compileString('$color: red; body { color: $color; }');
+
+$css = $compiler->compileString('$color: red; body { color: $color; }');
 
 echo $css;
 ```
@@ -151,6 +162,10 @@ $compiler = new EmbeddedCompiler(
 
 try {
     $css = $compiler->compileString('$color: red; body { color: $color; }');
+
+    echo $css; // CSS с добавленным комментарием /*# sourceMappingURL=data:application/json;base64,... */
+
+    echo $compiler->getSourceMap(); // сырая JSON-карта последней компиляции
 } finally {
     $compiler->close();
 }
@@ -174,8 +189,16 @@ try {
 Параметры можно задать для экземпляра компилятора и переопределить для одного вызова метода:
 
 ```php
+<?php
+
+declare(strict_types=1);
+
+require __DIR__ . '/vendor/autoload.php';
+
 use Bugo\Sass\EmbeddedCompiler;
 use Bugo\Sass\Options;
+
+$scss = '$color: red; body { color: $color; }';
 
 $compiler = new EmbeddedCompiler(
     options: new Options(
@@ -191,6 +214,8 @@ try {
         quietDeps: false,
         loadPaths: [],
     ));
+
+    echo $css;
 } finally {
     $compiler->close();
 }
@@ -208,7 +233,7 @@ try {
 
 Ошибки компиляции представлены исключением `Bugo\Sass\Exception`. Для ошибок embedded-транспорта и протокола используются более специализированные типы исключений, которые для вызывающего кода остаются ошибками компиляции.
 
-`EmbeddedCompiler` управляет запуском процесса, framing протокола, восстановлением после принадлежащих компилятору транспортных ошибок и корректным завершением процесса. В долгоживущем приложении:
+`EmbeddedCompiler` управляет запуском процесса, формированием и разбором протокольных сообщений, восстановлением после сбоев транспортного уровня, вызванных самим компилятором, и корректным завершением работы. В долгоживущих приложениях:
 
 1. создайте один компилятор на определённое время жизни worker или batch;
 2. повторно используйте его для связанных компиляций;

@@ -56,6 +56,17 @@ namespace {
 
         $input->write('x');
 
+        // Symfony Process forwards the pending input only while the pipes are
+        // polled, and the child flushes its stderr only after reading it. Wait
+        // for the stderr to arrive so a slow process start on CI cannot race
+        // the compile deadline asserted below. The cumulative getErrorOutput()
+        // never consumes the incremental buffer the compiler drains.
+        if ($stderr !== '') {
+            while ($process->isRunning() && '' === $process->getErrorOutput()) {
+                usleep(1_000);
+            }
+        }
+
         $compiler        = new EmbeddedCompiler(timeout: $timeout);
         $processProperty = new ReflectionProperty(EmbeddedCompiler::class, 'process');
         $inputProperty   = new ReflectionProperty(EmbeddedCompiler::class, 'input');

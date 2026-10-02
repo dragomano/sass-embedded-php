@@ -12,12 +12,11 @@ use Bugo\Sass\ProtocolException;
 $specDir = getenv('SASS_SPEC_DIR') ?: dirname(__DIR__, 2) . '/spec';
 
 if (getenv('RUN_SASS_SPEC') && is_dir($specDir)) {
-    $grouped = collectSpecFilesGrouped($specDir);
+    $grouped  = collectSpecFilesGrouped($specDir);
+    $compiler = new EmbeddedCompiler(timeout: 15);
 
     foreach ($grouped as $groupLabel => $groupFiles) {
-        describe($groupLabel, function () use ($groupFiles, $specDir) {
-            $compiler = new EmbeddedCompiler(timeout: 15);
-
+        describe($groupLabel, function () use ($compiler, $groupFiles, $specDir) {
             foreach ($groupFiles as $hxrPath) {
                 $relative  = $hxrPath['relative'];
                 $testCases = parseSpecFile($hxrPath['absolute'], $specDir);
@@ -299,6 +298,7 @@ function compileFromSpecTree(
     string $specDir,
     string $relative,
     array &$warningLines,
+    bool $verbose,
 ): string {
     $tree      = specTreeDir($specDir);
     $entryPath = $tree . '/' . $relative;
@@ -312,7 +312,7 @@ function compileFromSpecTree(
     });
 
     try {
-        return $compiler->compileFile($entryPath, new Options(loadPaths: [$tree], verbose: true));
+        return $compiler->compileFile($entryPath, new Options(loadPaths: [$tree], verbose: $verbose));
     } catch (ProtocolException $e) {
         throw $e;
     } catch (Exception $e) {
@@ -342,7 +342,13 @@ function checkSpecCase(
     $warningLines = [];
 
     try {
-        $actualCss = compileFromSpecTree($compiler, $specDir, $relative, $warningLines);
+        $actualCss = compileFromSpecTree(
+            $compiler,
+            $specDir,
+            $relative,
+            $warningLines,
+            $expectedWarning !== null || $expectedError !== null,
+        );
     } catch (Throwable $e) {
         return specErrorFailures($relative, $expectedError, $warningLines, $e);
     }

@@ -21,6 +21,8 @@ final class EmbeddedCompiler implements CompilerInterface
 
     private const POLL_INTERVAL_MICROS = 1_000;
 
+    private const BUSY_SPIN_SECONDS = 0.01;
+
     private const STDERR_TAIL_BYTES = 8192;
 
     private const CLOSE_TIMEOUT = 0.5;
@@ -518,18 +520,24 @@ final class EmbeddedCompiler implements CompilerInterface
 
     private function fillReadBuffer(int $length, float $deadline): void
     {
+        $spinUntil = microtime(true) + self::BUSY_SPIN_SECONDS;
+
         while (strlen($this->readBuffer) < $length) {
             $chunk = $this->process->getIncrementalOutput();
 
             if ($chunk !== '') {
                 $this->readBuffer .= $chunk;
 
+                $spinUntil = microtime(true) + self::BUSY_SPIN_SECONDS;
+
                 continue;
             }
 
             $this->drainStderr();
 
-            if (microtime(true) >= $deadline) {
+            $now = microtime(true);
+
+            if ($now >= $deadline) {
                 throw new ProtocolException($this->diagnostic('The Dart Sass embedded compiler timed out.'));
             }
 
@@ -537,6 +545,10 @@ final class EmbeddedCompiler implements CompilerInterface
                 throw new TransportException(
                     $this->diagnostic('The Dart Sass embedded compiler stopped unexpectedly.'),
                 );
+            }
+
+            if ($now < $spinUntil) {
+                continue;
             }
 
             usleep(self::POLL_INTERVAL_MICROS);

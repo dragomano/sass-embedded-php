@@ -14,7 +14,7 @@ class Compiler implements CompilerInterface
      * The `sourceMappingURL` comment that `--embed-source-map` appends. Dart
      * Sass percent-encodes the JSON rather than base64-encoding it.
      */
-    private const EMBEDDED_SOURCE_MAP = '~\s*/\*# sourceMappingURL=data:application/json;charset=utf-8,(\S+) \*/~';
+    private const string EMBEDDED_SOURCE_MAP = '~\s*/\*# sourceMappingURL=data:application/json;charset=utf-8,(\S+) \*/~';
 
     public function __construct(
         protected Options $options = new Options(),

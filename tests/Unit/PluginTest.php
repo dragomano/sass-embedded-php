@@ -215,33 +215,36 @@ it('uninstall does nothing', function () {
 });
 
 it('onPackageEvent triggers installation when sass not installed', function () {
+    $config       = mock(Config::class);
+    $composer     = mock(Composer::class);
+    $io           = mock(IOInterface::class);
     $packageEvent = mock(PackageEvent::class);
 
-    $this->config
+    $config
         ->shouldReceive('get')
         ->with('bin-dir')
         ->once()
         ->andReturn('vendor/bin');
 
-    $this->config
+    $config
         ->shouldReceive('get')
         ->with('github-oauth')
         ->zeroOrMoreTimes()
         ->andReturn([]);
 
-    $this->composer->shouldReceive('getConfig')->andReturn($this->config);
+    $composer->shouldReceive('getConfig')->andReturn($config);
 
     $packageEvent
         ->shouldReceive('getComposer')
         ->once()
-        ->andReturn($this->composer);
+        ->andReturn($composer);
 
     $packageEvent
         ->shouldReceive('getIO')
         ->once()
-        ->andReturn($this->io);
+        ->andReturn($io);
 
-    $this->io->shouldReceive('write')->zeroOrMoreTimes();
+    $io->shouldReceive('write')->zeroOrMoreTimes();
 
     $tmpDir = sys_get_temp_dir() . '/sass-unit-test-' . uniqid();
     mkdir($tmpDir, 0777, true);
@@ -272,7 +275,7 @@ it('onPackageEvent triggers installation when sass not installed', function () {
         }
     };
 
-    $plugin->activate($this->composer, $this->io);
+    $plugin->activate($composer, $io);
     $plugin->onPackageEvent($packageEvent);
 
     expect(true)->toBeTrue();
@@ -303,12 +306,16 @@ it('getMachine returns the real php_uname value', function () {
 });
 
 it('getPackagePath returns realpath set during activate', function () {
-    $this->config
+    $config   = mock(Config::class);
+    $composer = mock(Composer::class);
+    $io       = mock(IOInterface::class);
+
+    $config
         ->shouldReceive('get')
         ->with('bin-dir')
         ->andReturn('vendor/bin');
 
-    $this->composer->shouldReceive('getConfig')->andReturn($this->config);
+    $composer->shouldReceive('getConfig')->andReturn($config);
 
     $plugin = new class() extends Plugin {
         public function exposeGetPackagePath(): string
@@ -317,7 +324,7 @@ it('getPackagePath returns realpath set during activate', function () {
         }
     };
 
-    $plugin->activate($this->composer, $this->io);
+    $plugin->activate($composer, $io);
 
     expect($plugin->exposeGetPackagePath())->toBe((string) realpath(__DIR__ . '/../../'));
 });
@@ -1263,7 +1270,7 @@ it('downloadNativeSass removes old files and updates when version differs', func
         ->toBeFalse();
 
     // cleanup
-    $cleanup = function ($path) use (&$cleanup) {
+    $cleanup = function (string $path) use (&$cleanup): void {
         if (is_file($path)) {
             unlink($path);
 

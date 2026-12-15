@@ -13,19 +13,19 @@ final class EmbeddedCompiler implements CompilerInterface
 {
     use HandlesSourceMaps;
 
-    private const PROTOCOL_MAJOR = 3;
+    private const int PROTOCOL_MAJOR = 3;
 
-    private const MAX_VARINT_BYTES = 10;
+    private const int MAX_VARINT_BYTES = 10;
 
-    private const MAX_PACKET_LENGTH = 268_435_456;
+    private const int MAX_PACKET_LENGTH = 268_435_456;
 
-    private const POLL_INTERVAL_MICROS = 1_000;
+    private const int POLL_INTERVAL_MICROS = 1_000;
 
-    private const BUSY_SPIN_SECONDS = 0.01;
+    private const float BUSY_SPIN_SECONDS = 0.01;
 
-    private const STDERR_TAIL_BYTES = 8192;
+    private const int STDERR_TAIL_BYTES = 8192;
 
-    private const CLOSE_TIMEOUT = 0.5;
+    private const float CLOSE_TIMEOUT = 0.5;
 
     private ?Process $process = null;
 
@@ -164,9 +164,7 @@ final class EmbeddedCompiler implements CompilerInterface
 
     private function compile(string $input, Options $options, string $name): string
     {
-        $attempt = 0;
-
-        while (true) {
+        for ($attempt = 0;; $attempt++) {
             $this->logs = [];
 
             $this->sourceMap = null;
@@ -174,7 +172,7 @@ final class EmbeddedCompiler implements CompilerInterface
             try {
                 return $this->compileOnce($input, $options, $name);
             } catch (TransportException $exception) {
-                $shouldRetry = $this->ownsProcess && $attempt++ < $this->maxRetries;
+                $shouldRetry = $this->ownsProcess && $attempt < $this->maxRetries;
 
                 $this->close();
 
@@ -199,7 +197,7 @@ final class EmbeddedCompiler implements CompilerInterface
 
         $this->send($id, self::field(2, $request));
 
-        while (true) {
+        do {
             [$responseId, $message] = $this->readMessage($deadline);
 
             $outbound = self::fields($message);
@@ -212,42 +210,42 @@ final class EmbeddedCompiler implements CompilerInterface
                 );
             }
 
-            if (isset($outbound[3][0])) {
-                $this->log(self::fields($outbound[3][0]));
+            $logEvent = $outbound[3][0] ?? null;
 
-                continue;
+            if ($logEvent !== null) {
+                $this->log(self::fields($logEvent));
             }
+        } while ($logEvent !== null);
 
-            if (! isset($outbound[2][0])) {
-                throw new ProtocolException(
-                    'The Dart Sass embedded compiler sent an unsupported message.',
-                );
-            }
-
-            if ($responseId !== $id) {
-                throw new ProtocolException(
-                    'The Dart Sass embedded compiler returned a response for an unexpected compilation.',
-                );
-            }
-
-            $response = self::fields($outbound[2][0]);
-
-            if (isset($response[2][0])) {
-                $success = self::fields($response[2][0]);
-
-                return $this->emitSourceMap(
-                    $success[1][0] ?? '',
-                    $success[2][0] ?? '',
-                    $options->sourceMapPath,
-                    $options->style === 'compressed',
-                    $name,
-                );
-            }
-
-            $failure = self::fields($response[3][0] ?? '');
-
-            throw new Exception($failure[4][0] ?? $failure[1][0] ?? 'Sass embedded compilation failed.');
+        if (! isset($outbound[2][0])) {
+            throw new ProtocolException(
+                'The Dart Sass embedded compiler sent an unsupported message.',
+            );
         }
+
+        if ($responseId !== $id) {
+            throw new ProtocolException(
+                'The Dart Sass embedded compiler returned a response for an unexpected compilation.',
+            );
+        }
+
+        $response = self::fields($outbound[2][0]);
+
+        if (isset($response[2][0])) {
+            $success = self::fields($response[2][0]);
+
+            return $this->emitSourceMap(
+                $success[1][0] ?? '',
+                $success[2][0] ?? '',
+                $options->sourceMapPath,
+                $options->style === 'compressed',
+                $name,
+            );
+        }
+
+        $failure = self::fields($response[3][0] ?? '');
+
+        throw new Exception($failure[4][0] ?? $failure[1][0] ?? 'Sass embedded compilation failed.');
     }
 
     private function log(array $event): void

@@ -9,6 +9,7 @@ use Composer\Composer;
 use Composer\Config;
 use Composer\IO\IOInterface;
 use Mockery;
+use Mockery\MockInterface;
 use RuntimeException;
 use Symfony\Component\Process\Process;
 use ZipArchive;
@@ -138,12 +139,23 @@ function removeDirectoryRecursively(string $path): void
     rmdir($path);
 }
 
-beforeEach(function () {
-    $this->composer = mock(Composer::class);
-    $this->io       = mock(IOInterface::class);
-    $this->config   = mock(Config::class);
+$fixture = new class {
+    public Composer&MockInterface $composer;
 
-    $this->config
+    public IOInterface&MockInterface $io;
+
+    public string $tmpDir;
+};
+
+beforeEach(function () use ($fixture) {
+    /** @var Composer&MockInterface $composer */
+    $composer = mock(Composer::class);
+
+    /** @var IOInterface&MockInterface $io */
+    $io     = mock(IOInterface::class);
+    $config = mock(Config::class);
+
+    $config
         ->shouldReceive('get')
         ->andReturnUsing(fn(string $key) => match ($key) {
             'bin-dir'      => 'vendor/bin',
@@ -151,28 +163,30 @@ beforeEach(function () {
             default        => null,
         });
 
-    $this->composer->shouldReceive('getConfig')->andReturn($this->config);
+    $composer->shouldReceive('getConfig')->andReturn($config);
 
-    $this->tmpDir = sys_get_temp_dir() . '/sass-plugin-test-' . uniqid('', true);
+    $fixture->composer = $composer;
+    $fixture->io       = $io;
+    $fixture->tmpDir   = sys_get_temp_dir() . '/sass-plugin-test-' . uniqid('', true);
 
-    mkdir($this->tmpDir, 0777, true);
+    mkdir($fixture->tmpDir, 0777, true);
 });
 
-afterEach(function () {
-    removeDirectoryRecursively($this->tmpDir);
+afterEach(function () use ($fixture) {
+    removeDirectoryRecursively($fixture->tmpDir);
 
     Mockery::close();
 });
 
-it('installs Sass when the bin directory does not exist (Linux/macOS path)', function () {
-    $fixtureArchive = createLinuxFixtureArchive($this->tmpDir);
-    $packagePath    = $this->tmpDir . '/package';
+it('installs Sass when the bin directory does not exist (Linux/macOS path)', function () use ($fixture) {
+    $fixtureArchive = createLinuxFixtureArchive($fixture->tmpDir);
+    $packagePath    = $fixture->tmpDir . '/package';
 
     mkdir($packagePath, 0777, true);
 
     $binDir = $packagePath . '/bin';
 
-    $this->io->shouldReceive('write')->atLeast()->once();
+    $fixture->io->shouldReceive('write')->atLeast()->once();
 
     $plugin = new FakeDownloadSassPlugin(
         fixtureArchivePath: $fixtureArchive,
@@ -181,8 +195,8 @@ it('installs Sass when the bin directory does not exist (Linux/macOS path)', fun
         fakeOsFamily: 'Linux',
     );
 
-    $plugin->activate($this->composer, $this->io);
-    $plugin->installNow($this->io);
+    $plugin->activate($fixture->composer, $fixture->io);
+    $plugin->installNow($fixture->io);
 
     expect(is_dir($binDir))->toBeTrue();
     expect(is_file($binDir . '/sass'))->toBeTrue();
@@ -193,15 +207,15 @@ it('installs Sass when the bin directory does not exist (Linux/macOS path)', fun
     expect(is_dir($binDir . '/dart-sass'))->toBeFalse();
 })->group('integration');
 
-it('installs Sass when the bin directory does not exist (Windows path)', function () {
-    $fixtureArchive = createWindowsFixtureArchive($this->tmpDir);
-    $packagePath    = $this->tmpDir . '/package';
+it('installs Sass when the bin directory does not exist (Windows path)', function () use ($fixture) {
+    $fixtureArchive = createWindowsFixtureArchive($fixture->tmpDir);
+    $packagePath    = $fixture->tmpDir . '/package';
 
     mkdir($packagePath, 0777, true);
 
     $binDir = $packagePath . '/bin';
 
-    $this->io->shouldReceive('write')->atLeast()->once();
+    $fixture->io->shouldReceive('write')->atLeast()->once();
 
     $plugin = new FakeDownloadSassPlugin(
         fixtureArchivePath: $fixtureArchive,
@@ -210,8 +224,8 @@ it('installs Sass when the bin directory does not exist (Windows path)', functio
         fakeOsFamily: 'Windows',
     );
 
-    $plugin->activate($this->composer, $this->io);
-    $plugin->installNow($this->io);
+    $plugin->activate($fixture->composer, $fixture->io);
+    $plugin->installNow($fixture->io);
 
     expect(is_dir($binDir))->toBeTrue();
     expect(is_file($binDir . '/sass.bat'))->toBeTrue();
@@ -222,15 +236,15 @@ it('installs Sass when the bin directory does not exist (Windows path)', functio
     expect(is_dir($binDir . '/dart-sass'))->toBeFalse();
 })->group('integration');
 
-it('does not reinstall Sass when the same version is already installed', function () {
-    $fixtureArchive = createLinuxFixtureArchive($this->tmpDir);
-    $packagePath    = $this->tmpDir . '/package';
+it('does not reinstall Sass when the same version is already installed', function () use ($fixture) {
+    $fixtureArchive = createLinuxFixtureArchive($fixture->tmpDir);
+    $packagePath    = $fixture->tmpDir . '/package';
 
     mkdir($packagePath, 0777, true);
 
     $binDir = $packagePath . '/bin';
 
-    $this->io->shouldReceive('write')->atLeast()->once();
+    $fixture->io->shouldReceive('write')->atLeast()->once();
 
     $plugin = new FakeDownloadSassPlugin(
         fixtureArchivePath: $fixtureArchive,
@@ -239,28 +253,28 @@ it('does not reinstall Sass when the same version is already installed', functio
         fakeOsFamily: 'Linux',
     );
 
-    $plugin->activate($this->composer, $this->io);
-    $plugin->installNow($this->io);
+    $plugin->activate($fixture->composer, $fixture->io);
+    $plugin->installNow($fixture->io);
 
     $installedAt = filemtime($binDir . '/sass');
 
     sleep(1);
 
-    $plugin->installNow($this->io);
+    $plugin->installNow($fixture->io);
 
     expect(filemtime($binDir . '/sass'))->toBe($installedAt);
     expect(trim((string) file_get_contents($binDir . '/.sass-version')))->toBe('1.103.1');
 })->group('integration');
 
-it('reinstalls Sass when a newer version is available', function () {
-    $fixtureArchiveV1 = createLinuxFixtureArchive($this->tmpDir);
-    $packagePath      = $this->tmpDir . '/package';
+it('reinstalls Sass when a newer version is available', function () use ($fixture) {
+    $fixtureArchiveV1 = createLinuxFixtureArchive($fixture->tmpDir);
+    $packagePath      = $fixture->tmpDir . '/package';
 
     mkdir($packagePath, 0777, true);
 
     $binDir = $packagePath . '/bin';
 
-    $this->io->shouldReceive('write')->atLeast()->once();
+    $fixture->io->shouldReceive('write')->atLeast()->once();
 
     $pluginV1 = new FakeDownloadSassPlugin(
         fixtureArchivePath: $fixtureArchiveV1,
@@ -269,8 +283,8 @@ it('reinstalls Sass when a newer version is available', function () {
         fakeOsFamily: 'Linux',
     );
 
-    $pluginV1->activate($this->composer, $this->io);
-    $pluginV1->installNow($this->io);
+    $pluginV1->activate($fixture->composer, $fixture->io);
+    $pluginV1->installNow($fixture->io);
 
     expect(trim((string) file_get_contents($binDir . '/.sass-version')))->toBe('1.103.1');
 
@@ -281,8 +295,8 @@ it('reinstalls Sass when a newer version is available', function () {
         fakeOsFamily: 'Linux',
     );
 
-    $pluginV2->activate($this->composer, $this->io);
-    $pluginV2->installNow($this->io);
+    $pluginV2->activate($fixture->composer, $fixture->io);
+    $pluginV2->installNow($fixture->io);
 
     expect(is_file($binDir . '/sass'))->toBeTrue();
     expect(trim((string) file_get_contents($binDir . '/.sass-version')))->toBe('1.200.0');

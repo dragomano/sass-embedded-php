@@ -9,8 +9,6 @@ beforeEach(function () {
     if (! nativeSassIsAvailableForTests()) {
         test()->markTestSkipped('Native Dart Sass binary is not available in this environment.');
     }
-
-    $this->compiler = new Compiler();
 });
 
 dataset('compiler mode variations', compilerModeVariations(...));
@@ -23,7 +21,7 @@ describe('compilation mode matrix', function () {
     it('compiles every combination of source map, and style', function (array $variation) {
         $scss = compilerModeFixture();
 
-        $css = $this->compiler->compileString($scss, new Options(
+        $css = (new Compiler())->compileString($scss, new Options(
             style: $variation['style'],
             includeSources: $variation['withSourceMap'] ? true : null,
             sourceMapPath: $variation['withSourceMap'] ? 'inline' : null,

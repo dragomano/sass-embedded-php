@@ -1,5 +1,6 @@
 .idea/
 .mago/
+.openidea/
 .phpunit.cache/
 .phpunit.result.cache
 .vscode/

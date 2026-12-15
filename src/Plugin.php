@@ -18,11 +18,11 @@ use ZipArchive;
 
 class Plugin implements PluginInterface, EventSubscriberInterface
 {
-    private const PACKAGE_NAME = 'sass-embedded-php';
+    private const string PACKAGE_NAME = 'sass-embedded-php';
 
-    private const GITHUB_API_URL = 'https://api.github.com/repos/sass/dart-sass/releases/latest';
+    private const string GITHUB_API_URL = 'https://api.github.com/repos/sass/dart-sass/releases/latest';
 
-    private const SASS_BASE_URL = 'https://github.com/sass/dart-sass/releases/download';
+    private const string SASS_BASE_URL = 'https://github.com/sass/dart-sass/releases/download';
 
     private ?Composer $composer = null;
 

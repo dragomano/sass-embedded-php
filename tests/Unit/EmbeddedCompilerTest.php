@@ -36,10 +36,10 @@ namespace {
         $stderr     = $options['stderr'] ?? '';
         $maxRetries = $options['maxRetries'] ?? 1;
         $script     = sprintf(
-            '$output = base64_decode(%s); $stderr = base64_decode(%s); fread(STDIN, 1); fwrite(STDERR, $stderr); fflush(STDERR); fwrite(STDOUT, $output); fflush(STDOUT); %s',
+            '$output = base64_decode(%s); $stderr = base64_decode(%s); fwrite(STDERR, $stderr); fflush(STDERR); fread(STDIN, 1); fwrite(STDOUT, $output); fflush(STDOUT); %s',
             var_export(base64_encode($output), true),
             var_export(base64_encode($stderr), true),
-            $wait ? 'while (true) { usleep(1000000); }' : '',
+            $wait ? 'usleep(5000000);' : '',
         );
 
         $input   = new InputStream();
@@ -56,17 +56,6 @@ namespace {
 
         $input->write('x');
 
-        // Symfony Process forwards the pending input only while the pipes are
-        // polled, and the child flushes its stderr only after reading it. Wait
-        // for the stderr to arrive so a slow process start on CI cannot race
-        // the compile deadline asserted below. The cumulative getErrorOutput()
-        // never consumes the incremental buffer the compiler drains.
-        if ($stderr !== '') {
-            while ($process->isRunning() && '' === $process->getErrorOutput()) {
-                usleep(1_000);
-            }
-        }
-
         $compiler        = new EmbeddedCompiler(timeout: $timeout);
         $processProperty = new ReflectionProperty(EmbeddedCompiler::class, 'process');
         $inputProperty   = new ReflectionProperty(EmbeddedCompiler::class, 'input');
@@ -79,6 +68,20 @@ namespace {
         $retryProperty->setValue($compiler, $maxRetries);
 
         try {
+            // The child emits stderr before reading stdin so readiness does not
+            // depend on pipe input reaching it. This read preserves the buffer
+            // consumed by the compiler's incremental stderr polling.
+            if ($stderr !== '') {
+                $deadline = hrtime(true) + 5_000_000_000;
+                while (! str_contains($process->getErrorOutput(), $stderr)) {
+                    if (! $process->isRunning() || hrtime(true) >= $deadline) {
+                        throw new RuntimeException('Embedded fixture did not emit the expected stderr.');
+                    }
+
+                    usleep(1_000);
+                }
+            }
+
             $assertions($compiler);
         } finally {
             $compiler->close();
@@ -345,7 +348,9 @@ namespace {
             expect(fn() => $compiler->compileString('a {}'))->toThrow(ProtocolException::class, 'oops');
         });
 
-        withEmbeddedOutput("\x03\x01\x1a\x00\x08\x01\x12\x05\x12\x03\x0a\x01x", function (EmbeddedCompiler $compiler): void {
+        withEmbeddedOutput("\x03\x01\x1a\x00\x08\x01\x12\x05\x12\x03\x0a\x01x", function (
+            EmbeddedCompiler $compiler,
+        ): void {
             expect($compiler->compileString('a {}'))
                 ->toBe('x')
                 ->and($compiler->getLogs())

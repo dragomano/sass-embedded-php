@@ -1,6 +1,6 @@
 # sass-embedded-php
 
-![PHP](https://img.shields.io/badge/PHP-^8.2-blue.svg?style=flat)
+![PHP](https://img.shields.io/badge/PHP-^8.3-blue.svg?style=flat)
 [![Coverage Status](https://coveralls.io/repos/github/dragomano/sass-embedded-php/badge.svg?branch=main)](https://coveralls.io/github/dragomano/sass-embedded-php?branch=main)
 
 [По-русски](README.ru.md)
@@ -10,6 +10,8 @@ Compile SCSS/SASS to CSS from PHP using native Dart Sass. The package provides a
 ---
 
 ## Installation
+
+Requires PHP 8.3 or later.
 
 ```bash
 composer require bugo/sass-embedded-php

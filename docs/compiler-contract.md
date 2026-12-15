@@ -54,6 +54,6 @@ Both implementations use the package exception hierarchy and guarantee stable er
 - intentional differences are documented;
 - accidental semantic differences are removed;
 - public class names and roles remain unchanged;
-- tests pass on PHP 8.2–8.5;
+- tests pass on PHP 8.3–8.6;
 - coverage remains at 100%;
-- PHP CS Fixer, Rector, and sass-spec pass.
+- Mago, Rector, and sass-spec pass.

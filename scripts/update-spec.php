@@ -14,7 +14,7 @@ declare(strict_types=1);
  *   --if-missing                          # skip download if spec/ already exists
  */
 
-$ref       = 'main';
+$ref       = 'bcf90e2b5364d07ec9e1d92546b2d04df6031133';
 $ifMissing = false;
 
 foreach (array_slice($argv, 1) as $arg) {

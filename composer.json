@@ -23,7 +23,7 @@
     "ext-zip": "*"
   },
   "require-dev": {
-    "bugo/scss-benchmark-utils": "dev-main",
+    "bugo/scss-benchmark-utils": "^1.0",
     "carthage-software/mago": "1.66.3",
     "composer/composer": "*",
     "mockery/mockery": "^1.6.15",

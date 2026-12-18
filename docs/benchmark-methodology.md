@@ -13,7 +13,7 @@ The default fixture profiles are small (25 classes, 2 nesting levels), medium (1
 
 ## Validation
 
-Before timing begins, CLI and embedded Dart Sass output must match exactly. Every compiler must also produce non-empty file output. During a scenario, the output hash must remain stable across all measured operations.
+Before timing begins, CLI and embedded Dart Sass output must match exactly. Every compiler must also produce non-empty file output. After each timed operation, the benchmark checks the CSS hash against the first measured result and records the output size.
 
 `scssphp` output is not required to match Dart Sass byte for byte because formatting and implementation details may differ.
 
@@ -21,7 +21,9 @@ Before timing begins, CLI and embedded Dart Sass output must match exactly. Ever
 
 The report records per-operation mean, median, p95, throughput, CSS size, and PHP peak-memory delta. Native Dart Sass child-process memory is not included in the PHP memory metric.
 
-Warmup operations are excluded from timing. Each measured run executes a configurable batch, and reported durations are normalized to one compilation.
+Warmup operations are excluded from timing. Each measured run groups `--batch` operations. Each operation is timed separately. Cold timings include creating, compiling with, and closing or releasing the compiler. Warm timings cover the compilation call with the existing instance.
+
+Each scenario contributes `--runs × --batch` individual durations. The mean is the arithmetic mean of those durations. For an even sample count, the median averages the two middle values. The p95 is the sample at rank `ceil(0.95 × sample count)` after sorting in ascending order, so it equals the maximum for fewer than 20 samples.
 
 ## Reproduction
 

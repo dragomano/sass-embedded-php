@@ -4,7 +4,7 @@ version = "1.66.3"
 php-version = "8.3"
 
 [source]
-paths = ["src", "tests"]
+paths = ["src", "tests", "benchmark.php"]
 includes = ["vendor"]
 
 [source.glob]

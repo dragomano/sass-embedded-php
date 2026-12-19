@@ -14,15 +14,23 @@ use RuntimeException;
 use Symfony\Component\Process\Process;
 use ZipArchive;
 
+const FIXTURE_SASS_VERSION = '2.2.0';
+
 final class FakeDownloadSassPlugin extends Plugin
 {
+    public string $downloadUrl = '';
+
     public function __construct(
         private readonly string $fixtureArchivePath,
         private readonly string $fakePackagePath,
-        private readonly string $fakeLatestVersion,
         private readonly string $fakeOsFamily = 'Linux',
         private readonly string $fakeMachine = 'x86_64',
     ) {}
+
+    public function installNow(IOInterface $io): void
+    {
+        $this->downloadNativeSass($io);
+    }
 
     protected function getPackagePath(): string
     {
@@ -39,24 +47,11 @@ final class FakeDownloadSassPlugin extends Plugin
         return $this->fakeMachine;
     }
 
-    protected function fetchUrl(string $url): string|false
-    {
-        return json_encode(
-            ['tag_name' => 'v' . $this->fakeLatestVersion],
-            JSON_THROW_ON_ERROR,
-        );
-    }
-
     protected function fetchFileContent(string $url): string|false
     {
-        $content = file_get_contents($this->fixtureArchivePath);
+        $this->downloadUrl = $url;
 
-        return $content === false ? false : $content;
-    }
-
-    public function installNow(IOInterface $io): void
-    {
-        $this->downloadNativeSass($io);
+        return is_file($this->fixtureArchivePath) ? file_get_contents($this->fixtureArchivePath) : false;
     }
 }
 
@@ -145,6 +140,10 @@ $fixture = new class {
     public IOInterface&MockInterface $io;
 
     public string $tmpDir;
+
+    public string|false $previousComposer;
+
+    public string|false $previousSassVersion;
 };
 
 beforeEach(function () use ($fixture) {
@@ -158,9 +157,8 @@ beforeEach(function () use ($fixture) {
     $config
         ->shouldReceive('get')
         ->andReturnUsing(fn(string $key) => match ($key) {
-            'bin-dir'      => 'vendor/bin',
-            'github-oauth' => [],
-            default        => null,
+            'bin-dir' => 'vendor/bin',
+            default   => null,
         });
 
     $composer->shouldReceive('getConfig')->andReturn($config);
@@ -170,9 +168,18 @@ beforeEach(function () use ($fixture) {
     $fixture->tmpDir   = sys_get_temp_dir() . '/sass-plugin-test-' . uniqid('', true);
 
     mkdir($fixture->tmpDir, 0777, true);
+
+    $fixture->previousComposer    = getenv('COMPOSER');
+    $fixture->previousSassVersion = getenv('SASS_VERSION');
+
+    putenv('COMPOSER=' . $fixture->tmpDir . '/composer.json');
+    putenv('SASS_VERSION=' . FIXTURE_SASS_VERSION);
 });
 
 afterEach(function () use ($fixture) {
+    putenv($fixture->previousComposer === false ? 'COMPOSER' : 'COMPOSER=' . $fixture->previousComposer);
+    putenv($fixture->previousSassVersion === false ? 'SASS_VERSION' : 'SASS_VERSION=' . $fixture->previousSassVersion);
+
     removeDirectoryRecursively($fixture->tmpDir);
 
     Mockery::close();
@@ -191,7 +198,6 @@ it('installs Sass when the bin directory does not exist (Linux/macOS path)', fun
     $plugin = new FakeDownloadSassPlugin(
         fixtureArchivePath: $fixtureArchive,
         fakePackagePath: $packagePath,
-        fakeLatestVersion: '1.103.1',
         fakeOsFamily: 'Linux',
     );
 
@@ -203,7 +209,7 @@ it('installs Sass when the bin directory does not exist (Linux/macOS path)', fun
     expect(is_file($binDir . '/src/dart'))->toBeTrue();
     expect(is_file($binDir . '/src/sass.snapshot'))->toBeTrue();
     expect(is_file($binDir . '/.sass-version'))->toBeTrue();
-    expect(trim((string) file_get_contents($binDir . '/.sass-version')))->toBe('1.103.1');
+    expect(trim((string) file_get_contents($binDir . '/.sass-version')))->toBe(FIXTURE_SASS_VERSION);
     expect(is_dir($binDir . '/dart-sass'))->toBeFalse();
 })->group('integration');
 
@@ -220,7 +226,6 @@ it('installs Sass when the bin directory does not exist (Windows path)', functio
     $plugin = new FakeDownloadSassPlugin(
         fixtureArchivePath: $fixtureArchive,
         fakePackagePath: $packagePath,
-        fakeLatestVersion: '1.103.1',
         fakeOsFamily: 'Windows',
     );
 
@@ -232,7 +237,7 @@ it('installs Sass when the bin directory does not exist (Windows path)', functio
     expect(is_file($binDir . '/src/dart.exe'))->toBeTrue();
     expect(is_file($binDir . '/src/sass.snapshot'))->toBeTrue();
     expect(is_file($binDir . '/.sass-version'))->toBeTrue();
-    expect(trim((string) file_get_contents($binDir . '/.sass-version')))->toBe('1.103.1');
+    expect(trim((string) file_get_contents($binDir . '/.sass-version')))->toBe(FIXTURE_SASS_VERSION);
     expect(is_dir($binDir . '/dart-sass'))->toBeFalse();
 })->group('integration');
 
@@ -249,7 +254,6 @@ it('does not reinstall Sass when the same version is already installed', functio
     $plugin = new FakeDownloadSassPlugin(
         fixtureArchivePath: $fixtureArchive,
         fakePackagePath: $packagePath,
-        fakeLatestVersion: '1.103.1',
         fakeOsFamily: 'Linux',
     );
 
@@ -263,10 +267,10 @@ it('does not reinstall Sass when the same version is already installed', functio
     $plugin->installNow($fixture->io);
 
     expect(filemtime($binDir . '/sass'))->toBe($installedAt);
-    expect(trim((string) file_get_contents($binDir . '/.sass-version')))->toBe('1.103.1');
+    expect(trim((string) file_get_contents($binDir . '/.sass-version')))->toBe(FIXTURE_SASS_VERSION);
 })->group('integration');
 
-it('reinstalls Sass when a newer version is available', function () use ($fixture) {
+it('reinstalls Sass when the requested version changes', function () use ($fixture) {
     $fixtureArchiveV1 = createLinuxFixtureArchive($fixture->tmpDir);
     $packagePath      = $fixture->tmpDir . '/package';
 
@@ -276,28 +280,51 @@ it('reinstalls Sass when a newer version is available', function () use ($fixtur
 
     $fixture->io->shouldReceive('write')->atLeast()->once();
 
-    $pluginV1 = new FakeDownloadSassPlugin(
+    putenv('SASS_VERSION');
+    file_put_contents($fixture->tmpDir . '/.env', 'SASS_VERSION=2.0.0');
+    file_put_contents($packagePath . '/.env', 'SASS_VERSION=9.9.9');
+
+    $plugin = new FakeDownloadSassPlugin(
         fixtureArchivePath: $fixtureArchiveV1,
         fakePackagePath: $packagePath,
-        fakeLatestVersion: '1.103.1',
         fakeOsFamily: 'Linux',
     );
 
-    $pluginV1->activate($fixture->composer, $fixture->io);
-    $pluginV1->installNow($fixture->io);
+    $plugin->activate($fixture->composer, $fixture->io);
+    $plugin->installNow($fixture->io);
 
-    expect(trim((string) file_get_contents($binDir . '/.sass-version')))->toBe('1.103.1');
+    expect(trim((string) file_get_contents($binDir . '/.sass-version')))->toBe('2.0.0');
+    expect($plugin->downloadUrl)->toEndWith('/2.0.0/dart-sass-2.0.0-linux-x64.tar.gz');
 
-    $pluginV2 = new FakeDownloadSassPlugin(
-        fixtureArchivePath: $fixtureArchiveV1,
-        fakePackagePath: $packagePath,
-        fakeLatestVersion: '1.200.0',
-        fakeOsFamily: 'Linux',
-    );
+    file_put_contents($fixture->tmpDir . '/.env', 'SASS_VERSION=' . FIXTURE_SASS_VERSION);
 
-    $pluginV2->activate($fixture->composer, $fixture->io);
-    $pluginV2->installNow($fixture->io);
+    $plugin->installNow($fixture->io);
 
     expect(is_file($binDir . '/sass'))->toBeTrue();
-    expect(trim((string) file_get_contents($binDir . '/.sass-version')))->toBe('1.200.0');
+    expect(trim((string) file_get_contents($binDir . '/.sass-version')))->toBe(FIXTURE_SASS_VERSION);
+    expect($plugin->downloadUrl)
+        ->toEndWith(
+            '/' . FIXTURE_SASS_VERSION . '/dart-sass-' . FIXTURE_SASS_VERSION . '-linux-x64.tar.gz',
+        );
+})->group('integration');
+
+it('keeps the installed Dart Sass when the selected release cannot be downloaded', function () use ($fixture) {
+    $archive     = createWindowsFixtureArchive($fixture->tmpDir);
+    $packagePath = $fixture->tmpDir . '/package';
+    $binDir      = $packagePath . '/bin';
+
+    $fixture->io->shouldReceive('write')->atLeast()->once();
+
+    $plugin = new FakeDownloadSassPlugin($archive, $packagePath, 'Windows');
+    $plugin->installNow($fixture->io);
+
+    putenv('SASS_VERSION');
+    file_put_contents($fixture->tmpDir . '/.env', 'SASS_VERSION=999.0.0');
+
+    unlink($archive);
+
+    expect(fn() => $plugin->installNow($fixture->io))
+        ->toThrow(RuntimeException::class, 'Failed to download Dart Sass from:');
+    expect(is_file($binDir . '/sass.bat'))->toBeTrue();
+    expect(file_get_contents($binDir . '/.sass-version'))->toBe(FIXTURE_SASS_VERSION);
 })->group('integration');

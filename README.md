@@ -17,7 +17,15 @@ Requires PHP 8.3 or later.
 composer require bugo/sass-embedded-php
 ```
 
-The matching native Dart Sass binary is installed into the package automatically.
+The Composer plugin installs the native Dart Sass binary automatically for both `require` and `require-dev`. If Composer prompts for permission to run `bugo/sass-embedded-php`, allow the plugin in the root project's `config.allow-plugins`.
+
+The default Dart Sass version is `2.2.0`. To select a version, set `SASS_VERSION` in the `.env` next to the root project's `composer.json`:
+
+```dotenv
+SASS_VERSION=2.2.0
+```
+
+Set an exact Dart Sass release version. The `SASS_VERSION` environment variable takes precedence over `.env`. After changing the version, run `composer install` to install the matching binary.
 
 ## Choosing a compiler
 

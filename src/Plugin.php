@@ -6,6 +6,7 @@ namespace Bugo\Sass;
 
 use Composer\Composer;
 use Composer\EventDispatcher\EventSubscriberInterface;
+use Composer\Factory;
 use Composer\Installer\PackageEvent;
 use Composer\Installer\PackageEvents;
 use Composer\IO\IOInterface;
@@ -20,11 +21,9 @@ class Plugin implements PluginInterface, EventSubscriberInterface
 {
     private const string PACKAGE_NAME = 'sass-embedded-php';
 
-    private const string GITHUB_API_URL = 'https://api.github.com/repos/sass/dart-sass/releases/latest';
+    private const string DEFAULT_SASS_VERSION = '2.2.0';
 
     private const string SASS_BASE_URL = 'https://github.com/sass/dart-sass/releases/download';
-
-    private ?Composer $composer = null;
 
     private string $packagePath = '';
 
@@ -32,7 +31,6 @@ class Plugin implements PluginInterface, EventSubscriberInterface
 
     public function activate(Composer $composer, IOInterface $io): void
     {
-        $this->composer    = $composer;
         $this->packagePath = (string) realpath(__DIR__ . '/../');
         $this->binDir      = (string) $composer->getConfig()->get('bin-dir');
     }
@@ -125,56 +123,25 @@ class Plugin implements PluginInterface, EventSubscriberInterface
         return $os . '-' . $arch;
     }
 
-    protected function fetchUrl(string $url): string|false
+    protected function getSassVersion(): string
     {
-        $headers = [
-            'Accept: application/vnd.github+json',
-            'User-Agent: sass-embedded-php',
-        ];
-
-        $token = null;
-
-        if ($this->composer !== null) {
-            $authConfig = $this->composer->getConfig()->get('github-oauth');
-            $token      = $authConfig['github.com'] ?? null;
+        $value = getenv('SASS_VERSION');
+        if ($value === false) {
+            $value = $this->readSassVersionFromEnvFile();
         }
 
-        $token ??= getenv('GITHUB_TOKEN') ?: null;
-
-        if ($token) {
-            $headers[] = 'Authorization: Bearer ' . $token;
+        $value   = trim($value);
+        $pattern = '/^(["\']?)([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?)?\1$/D';
+        if (! preg_match($pattern, $value, $parts)) {
+            throw new RuntimeException('SASS_VERSION must specify an exact Dart Sass version, for example 2.1.0');
         }
 
-        $context = stream_context_create([
-            'http' => [
-                'method' => 'GET',
-                'header' => implode("\r\n", $headers) . "\r\n",
-            ],
-        ]);
-
-        return $this->doFileGetContents($url, $context);
+        return $parts[2] ?? self::DEFAULT_SASS_VERSION;
     }
 
     protected function doFileGetContents(string $url, mixed $context): string|false
     {
         return file_get_contents($url, false, $context);
-    }
-
-    protected function getLatestVersion(): string
-    {
-        $response = $this->fetchUrl(self::GITHUB_API_URL);
-
-        if ($response === false) {
-            throw new RuntimeException('Failed to fetch latest Dart Sass version from GitHub');
-        }
-
-        $data = json_decode($response, true);
-
-        if (! isset($data['tag_name'])) {
-            throw new RuntimeException('Invalid GitHub API response');
-        }
-
-        return ltrim((string) $data['tag_name'], 'v');
     }
 
     protected function getPackagePath(): string
@@ -203,7 +170,7 @@ class Plugin implements PluginInterface, EventSubscriberInterface
     protected function downloadNativeSass(IOInterface $io): void
     {
         $targetDir        = $this->getPackagePath() . '/bin';
-        $version          = $this->getLatestVersion();
+        $version          = $this->getSassVersion();
         $installedVersion = $this->getInstalledVersion($targetDir);
 
         if ($this->isNativeSassInstalled($targetDir) && $installedVersion === $version) {
@@ -213,10 +180,6 @@ class Plugin implements PluginInterface, EventSubscriberInterface
             ));
 
             return;
-        }
-
-        if ($this->isNativeSassInstalled($targetDir)) {
-            $this->removePath($targetDir);
         }
 
         $platform    = $this->detectPlatform();
@@ -232,11 +195,20 @@ class Plugin implements PluginInterface, EventSubscriberInterface
             $platform,
         ));
 
+        $archive = $this->fetchFileContent($url);
+        if ($archive === false) {
+            throw new RuntimeException('Failed to download Dart Sass from: ' . $url);
+        }
+
+        if ($this->isNativeSassInstalled($targetDir)) {
+            $this->removePath($targetDir);
+        }
+
         if (! is_dir($targetDir)) {
             mkdir($targetDir, 0777, true);
         }
 
-        $this->downloadFile($url, $archivePath);
+        file_put_contents($archivePath, $archive);
 
         $io->write(sprintf(
             '<info>[%s]</info> Extracting %s...',
@@ -273,17 +245,6 @@ class Plugin implements PluginInterface, EventSubscriberInterface
                 && is_file($targetDir . '/src/dart')
                 && is_file($targetDir . '/src/sass.snapshot')
         );
-    }
-
-    protected function downloadFile(string $url, string $targetPath): void
-    {
-        $result = $this->fetchFileContent($url);
-
-        if ($result === false) {
-            throw new RuntimeException('Failed to download Dart Sass from: ' . $url);
-        }
-
-        file_put_contents($targetPath, $result);
     }
 
     protected function fetchFileContent(string $url): string|false
@@ -414,5 +375,24 @@ class Plugin implements PluginInterface, EventSubscriberInterface
         if (! $this->rmdirPath($path)) {
             throw new RuntimeException('Failed to remove directory: ' . $path);
         }
+    }
+
+    private function readSassVersionFromEnvFile(): string
+    {
+        $path = dirname(Factory::getComposerFile()) . '/.env';
+        if (! is_file($path)) {
+            return '';
+        }
+
+        $contents = $this->doFileGetContents($path, null);
+        if ($contents === false) {
+            throw new RuntimeException('Failed to read Dart Sass configuration from: ' . $path);
+        }
+
+        preg_match_all('/^(?:\xEF\xBB\xBF)?\h*(?:export\h+)?SASS_VERSION\h*=([^#\r\n]*)/m', $contents, $matches);
+
+        $lastAssignment = end($matches[1]);
+
+        return $lastAssignment === false ? '' : $lastAssignment;
     }
 }

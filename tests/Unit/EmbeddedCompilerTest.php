@@ -275,7 +275,7 @@ namespace {
             $inline = $compiler->compileString('a { b: c }', new Options(
                 includeSources: true,
                 sourceMapPath: 'inline',
-                url: 'file:///virtual/input.scss',
+                url: 'https://example.test/virtual/input.scss',
             ));
 
             $map = json_decode((string) $compiler->getSourceMap(), true);
@@ -285,16 +285,22 @@ namespace {
                 ->and($inline)
                 ->toEndWith(' */')
                 ->and($map['sources'])
-                ->toBe(['file:///virtual/input.scss'])
+                ->toBe(['https://example.test/virtual/input.scss'])
                 ->and($map)
                 ->toHaveKey('sourcesContent');
 
             $explicit = $compiler->compileFile($input, new Options(sourceMapPath: $dir . '/custom.map'));
+            $fileMap  = json_decode((string) file_get_contents($dir . '/custom.map'), true);
 
             expect($explicit)
                 ->toEndWith("\n\n/*# sourceMappingURL=custom.map */")
-                ->and(json_decode((string) file_get_contents($dir . '/custom.map'), true))
-                ->toHaveKey('mappings');
+                ->and($fileMap)
+                ->toHaveKey('mappings')
+                ->and($fileMap['sources'])
+                ->toHaveCount(1)
+                ->and($fileMap['sources'][0])
+                ->toStartWith('file://')
+                ->toEndWith('/app.scss');
 
             $intoDir = $compiler->compileFile($input, new Options(sourceMapPath: $dir));
 

@@ -22,6 +22,11 @@ function makePluginWithPlatform(string $osFamily, string $machine): Plugin
             private readonly string $fakeMachine,
         ) {}
 
+        public function exposeDetectPlatform(): string
+        {
+            return $this->detectPlatform();
+        }
+
         protected function getOsFamily(): string
         {
             return $this->fakeOsFamily;
@@ -30,11 +35,6 @@ function makePluginWithPlatform(string $osFamily, string $machine): Plugin
         protected function getMachine(): string
         {
             return $this->fakeMachine;
-        }
-
-        public function exposeDetectPlatform(): string
-        {
-            return $this->detectPlatform();
         }
     };
 }
@@ -46,11 +46,6 @@ function makePluginWithOs(string $osFamily): Plugin
             private readonly string $fakeOsFamily,
         ) {}
 
-        protected function getOsFamily(): string
-        {
-            return $this->fakeOsFamily;
-        }
-
         public function exposeIsNativeSassInstalled(string $targetDir): bool
         {
             return $this->isNativeSassInstalled($targetDir);
@@ -59,6 +54,11 @@ function makePluginWithOs(string $osFamily): Plugin
         public function exposeExtractArchive(string $archivePath, string $targetDir): void
         {
             $this->extractArchive($archivePath, $targetDir);
+        }
+
+        protected function getOsFamily(): string
+        {
+            return $this->fakeOsFamily;
         }
     };
 }
@@ -69,6 +69,11 @@ function makePluginForFlatten(array $overrides = []): Plugin
         public function __construct(
             private readonly array $overrides,
         ) {}
+
+        public function exposeFlatten(string $targetDir): void
+        {
+            $this->flattenExtractedSass($targetDir);
+        }
 
         protected function scandirPath(string $path): array|false
         {
@@ -84,11 +89,6 @@ function makePluginForFlatten(array $overrides = []): Plugin
         {
             return $this->overrides['rmdir'] ?? parent::rmdirPath($path);
         }
-
-        public function exposeFlatten(string $targetDir): void
-        {
-            $this->flattenExtractedSass($targetDir);
-        }
     };
 }
 
@@ -98,6 +98,11 @@ function makePluginForRemove(array $overrides = []): Plugin
         public function __construct(
             private readonly array $overrides,
         ) {}
+
+        public function exposeRemovePath(string $path): void
+        {
+            $this->removePath($path);
+        }
 
         protected function unlinkPath(string $path): bool
         {
@@ -112,37 +117,6 @@ function makePluginForRemove(array $overrides = []): Plugin
         protected function rmdirPath(string $path): bool
         {
             return $this->overrides['rmdir'] ?? parent::rmdirPath($path);
-        }
-
-        public function exposeRemovePath(string $path): void
-        {
-            $this->removePath($path);
-        }
-    };
-}
-
-function makePluginForFetchUrl(?Composer $composer, ?IOInterface $io): Plugin
-{
-    return new class($composer, $io) extends Plugin {
-        public array $capturedContextOptions = [];
-
-        public function __construct(?Composer $composer, ?IOInterface $io)
-        {
-            if ($composer !== null && $io !== null) {
-                $this->activate($composer, $io);
-            }
-        }
-
-        protected function doFileGetContents(string $url, mixed $context): string|false
-        {
-            $this->capturedContextOptions = stream_context_get_options($context);
-
-            return '{"tag_name":"v1.0.0"}';
-        }
-
-        public function exposeFetchUrl(string $url): string|false
-        {
-            return $this->fetchUrl($url);
         }
     };
 }
@@ -247,6 +221,7 @@ it('onPackageEvent triggers installation when sass not installed', function () {
     $io->shouldReceive('write')->zeroOrMoreTimes();
 
     $tmpDir = sys_get_temp_dir() . '/sass-unit-test-' . uniqid();
+
     mkdir($tmpDir, 0777, true);
 
     $plugin = new class($tmpDir) extends Plugin {
@@ -259,7 +234,7 @@ it('onPackageEvent triggers installation when sass not installed', function () {
             return $this->fakeBaseDir;
         }
 
-        protected function getLatestVersion(): string
+        protected function getSassVersion(): string
         {
             return '1.0.0';
         }
@@ -331,6 +306,7 @@ it('getPackagePath returns realpath set during activate', function () {
 
 it('doFileGetContents reads content via the real file_get_contents call', function () {
     $tmpFile = sys_get_temp_dir() . '/plugin-do-file-get-contents-' . uniqid() . '.txt';
+
     file_put_contents($tmpFile, 'hello-from-real-implementation');
 
     $plugin = new class() extends Plugin {
@@ -350,21 +326,22 @@ it('doFileGetContents reads content via the real file_get_contents call', functi
 
 it('fetchFileContent builds a stream context with SSL verification options', function () {
     $tmpFile = sys_get_temp_dir() . '/plugin-fetch-file-content-' . uniqid() . '.txt';
+
     file_put_contents($tmpFile, 'archive-bytes');
 
     $plugin = new class() extends Plugin {
         public array $capturedContextOptions = [];
+
+        public function exposeFetchFileContent(string $url): string|false
+        {
+            return $this->fetchFileContent($url);
+        }
 
         protected function doFileGetContents(string $url, mixed $context): string|false
         {
             $this->capturedContextOptions = stream_context_get_options($context);
 
             return file_get_contents($url);
-        }
-
-        public function exposeFetchFileContent(string $url): string|false
-        {
-            return $this->fetchFileContent($url);
         }
     };
 
@@ -528,55 +505,80 @@ it('detectPlatform throws RuntimeException for unsupported OS', function () {
         ->toThrow(RuntimeException::class, 'Unsupported OS: FreeBSD');
 });
 
-it('getLatestVersion throws RuntimeException when HTTP request fails', function () {
-    $plugin = new class() extends Plugin {
-        protected function fetchUrl(string $url): string|false
+it('selects the Dart Sass version from the Composer project', function (
+    ?string $dotenv,
+    ?string $environment,
+    ?string $expected,
+    bool $cannotRead = false,
+) {
+    $dir = sys_get_temp_dir() . '/sass-config-test-' . uniqid();
+
+    mkdir($dir);
+
+    $previousComposer = getenv('COMPOSER');
+    $previousVersion  = getenv('SASS_VERSION');
+
+    putenv('COMPOSER=' . $dir . '/custom.json');
+    putenv($environment === null ? 'SASS_VERSION' : 'SASS_VERSION=' . $environment);
+
+    $envPath = $dir . '/.env';
+    if ($dotenv !== null) {
+        file_put_contents($envPath, $dotenv);
+    }
+
+    $plugin = new class($cannotRead) extends Plugin {
+        public function __construct(
+            private readonly bool $cannotRead,
+        ) {}
+
+        public function version(): string
         {
-            return false;
+            return $this->getSassVersion();
         }
 
-        public function exposeGetLatestVersion(): string
+        protected function doFileGetContents(string $url, mixed $context): string|false
         {
-            return $this->getLatestVersion();
-        }
-    };
-
-    expect(fn() => $plugin->exposeGetLatestVersion())
-        ->toThrow(RuntimeException::class, 'Failed to fetch latest Dart Sass version from GitHub');
-});
-
-it('getLatestVersion throws RuntimeException when response has no tag_name', function () {
-    $plugin = new class() extends Plugin {
-        protected function fetchUrl(string $url): string|false
-        {
-            return json_encode(['name' => 'some-release']);
-        }
-
-        public function exposeGetLatestVersion(): string
-        {
-            return $this->getLatestVersion();
-        }
-    };
-
-    expect(fn() => $plugin->exposeGetLatestVersion())
-        ->toThrow(RuntimeException::class, 'Invalid GitHub API response');
-});
-
-it('getLatestVersion returns version string without leading v', function () {
-    $plugin = new class() extends Plugin {
-        protected function fetchUrl(string $url): string|false
-        {
-            return json_encode(['tag_name' => 'v1.77.0']);
-        }
-
-        public function exposeGetLatestVersion(): string
-        {
-            return $this->getLatestVersion();
+            return $this->cannotRead ? false : parent::doFileGetContents($url, $context);
         }
     };
 
-    expect($plugin->exposeGetLatestVersion())->toBe('1.77.0');
-});
+    try {
+        if ($expected === null) {
+            expect($plugin->version(...))
+                ->toThrow(
+                    RuntimeException::class,
+                    $cannotRead ? 'Failed to read Dart Sass configuration' : 'SASS_VERSION must specify an exact',
+                );
+        } elseif ($expected === 'default') {
+            expect($plugin->version())
+                ->toMatch('/^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?$/D');
+        } else {
+            expect($plugin->version())->toBe($expected);
+        }
+    } finally {
+        putenv($previousComposer === false ? 'COMPOSER' : 'COMPOSER=' . $previousComposer);
+        putenv($previousVersion === false ? 'SASS_VERSION' : 'SASS_VERSION=' . $previousVersion);
+
+        if (is_file($envPath)) {
+            unlink($envPath);
+        }
+
+        rmdir($dir);
+    }
+})->with([
+    'missing file'          => [null, null, 'default'],
+    'missing key'           => ["# SASS_VERSION=2.0.0\nOTHER_VERSION=2.0.1", null, 'default'],
+    'empty value'           => ["SASS_VERSION = ''", null, 'default'],
+    'plain version'         => ['SASS_VERSION=2.0.0', null, '2.0.0'],
+    'spaces and comment'    => ['SASS_VERSION = "2.0.1" # Pin Dart Sass', null, '2.0.1'],
+    'BOM and export'        => ["\xEF\xBB\xBFexport SASS_VERSION='2.0.0-rc.1'\r\n", null, '2.0.0-rc.1'],
+    'repeated assignment'   => ["SASS_VERSION=2.0.0\nSASS_VERSION=2.0.1", null, '2.0.1'],
+    'environment override'  => ['SASS_VERSION=2.0.0', '2.0.1', '2.0.1'],
+    'invalid dotenv value'  => ['SASS_VERSION = 0', null, null],
+    'invalid environment'   => ['SASS_VERSION=2.0.0', 'latest', null],
+    'invalid numeric range' => ['SASS_VERSION=^2.0.0', null, null],
+    'unreadable file'       => ['SASS_VERSION=2.0.0', null, null, true],
+]);
 
 it('isNativeSassInstalled returns true on Windows when all files exist', function () {
     $dir = sys_get_temp_dir() . '/sass-test-' . uniqid();
@@ -660,7 +662,7 @@ it('downloadNativeSass writes already installed message when sass is present', f
             return '';
         }
 
-        protected function getLatestVersion(): string
+        protected function getSassVersion(): string
         {
             return '1.88.0';
         }
@@ -711,9 +713,7 @@ it('downloadNativeSass on Windows extracts zip and flattens dart-sass directory'
     $event    = mock(Event::class);
 
     $config->shouldReceive('get')->with('bin-dir')->andReturn('vendor/bin');
-
     $composer->shouldReceive('getConfig')->andReturn($config);
-
     $event->shouldReceive('getComposer')->andReturn($composer);
     $event->shouldReceive('getIO')->andReturn($io);
 
@@ -740,7 +740,7 @@ it('downloadNativeSass on Windows extracts zip and flattens dart-sass directory'
             return 'x86_64';
         }
 
-        protected function getLatestVersion(): string
+        protected function getSassVersion(): string
         {
             return '1.99.0';
         }
@@ -755,9 +755,9 @@ it('downloadNativeSass on Windows extracts zip and flattens dart-sass directory'
             return null;
         }
 
-        protected function downloadFile(string $url, string $targetPath): void
+        protected function fetchFileContent(string $url): string|false
         {
-            file_put_contents($targetPath, $this->fakeZipContent);
+            return $this->fakeZipContent;
         }
 
         protected function runInstall(IOInterface $io): void
@@ -869,23 +869,6 @@ it('flattenExtractedSass throws when rmdir fails after moving files', function (
     @rmdir($dir);
 });
 
-it('downloadFile throws when HTTP download fails', function () {
-    $plugin = new class() extends Plugin {
-        protected function fetchFileContent(string $url): string|false
-        {
-            return false;
-        }
-
-        public function exposeDownloadFile(string $url, string $targetPath): void
-        {
-            $this->downloadFile($url, $targetPath);
-        }
-    };
-
-    expect(fn() => $plugin->exposeDownloadFile('https://example.com/sass.tar.gz', '/tmp/sass.tar.gz'))
-        ->toThrow(RuntimeException::class, 'Failed to download Dart Sass from: https://example.com/sass.tar.gz');
-});
-
 it('extractArchive on Unix runs tar and succeeds', function () {
     $targetDir   = sys_get_temp_dir() . '/extract-unix-' . uniqid();
     $archivePath = '/fake/sass.tar.gz';
@@ -901,6 +884,11 @@ it('extractArchive on Unix runs tar and succeeds', function () {
             private readonly Process $fakeProcess,
         ) {}
 
+        public function exposeExtractArchive(string $archivePath, string $targetDir): void
+        {
+            $this->extractArchive($archivePath, $targetDir);
+        }
+
         protected function getOsFamily(): string
         {
             return 'Linux';
@@ -909,11 +897,6 @@ it('extractArchive on Unix runs tar and succeeds', function () {
         protected function createTarProcess(string $archivePath, string $targetDir): Process
         {
             return $this->fakeProcess;
-        }
-
-        public function exposeExtractArchive(string $archivePath, string $targetDir): void
-        {
-            $this->extractArchive($archivePath, $targetDir);
         }
     };
 
@@ -936,6 +919,11 @@ it('extractArchive on Unix throws when tar fails', function () {
             private readonly Process $fakeProcess,
         ) {}
 
+        public function exposeExtractArchive(string $archivePath, string $targetDir): void
+        {
+            $this->extractArchive($archivePath, $targetDir);
+        }
+
         protected function getOsFamily(): string
         {
             return 'Linux';
@@ -944,11 +932,6 @@ it('extractArchive on Unix throws when tar fails', function () {
         protected function createTarProcess(string $archivePath, string $targetDir): Process
         {
             return $this->fakeProcess;
-        }
-
-        public function exposeExtractArchive(string $archivePath, string $targetDir): void
-        {
-            $this->extractArchive($archivePath, $targetDir);
         }
     };
 
@@ -1052,43 +1035,6 @@ it('isNativeSassInstalled returns false on Unix when files are missing', functio
     rmdir($dir);
 });
 
-it('fetchUrl adds Authorization header when composer provides github-oauth token', function () {
-    $config   = mock(Config::class);
-    $composer = mock(Composer::class);
-    $io       = mock(IOInterface::class);
-
-    $config->shouldReceive('get')->with('bin-dir')->andReturn('vendor/bin');
-    $config->shouldReceive('get')->with('github-oauth')->andReturn(['github.com' => 'my-secret-token']);
-    $composer->shouldReceive('getConfig')->andReturn($config);
-
-    $plugin = makePluginForFetchUrl($composer, $io);
-    $plugin->exposeFetchUrl('https://api.github.com/repos/sass/dart-sass/releases/latest');
-
-    expect($plugin->capturedContextOptions['http']['header'])->toContain('Authorization: Bearer my-secret-token');
-
-    Mockery::close();
-});
-
-it('fetchUrl adds Authorization header when GITHUB_TOKEN env variable is set', function () {
-    putenv('GITHUB_TOKEN=env-token-123');
-
-    $plugin = makePluginForFetchUrl(null, null);
-    $plugin->exposeFetchUrl('https://api.github.com/repos/sass/dart-sass/releases/latest');
-
-    putenv('GITHUB_TOKEN');
-
-    expect($plugin->capturedContextOptions['http']['header'])->toContain('Authorization: Bearer env-token-123');
-});
-
-it('fetchUrl does not add Authorization header when no token is available', function () {
-    putenv('GITHUB_TOKEN');
-
-    $plugin = makePluginForFetchUrl(null, null);
-    $plugin->exposeFetchUrl('https://api.github.com/repos/sass/dart-sass/releases/latest');
-
-    expect($plugin->capturedContextOptions['http']['header'])->not->toContain('Authorization');
-});
-
 it('createTarProcess returns a Process configured with tar command', function () {
     $plugin = new class() extends Plugin {
         public function exposeCreateTarProcess(string $archivePath, string $targetDir): Process
@@ -1123,6 +1069,7 @@ it('getInstalledVersion returns version from .sass-version file', function () {
     $dir = sys_get_temp_dir() . '/sass-version-test-' . uniqid();
 
     mkdir($dir, 0777, true);
+
     file_put_contents($dir . '/.sass-version', '1.88.0');
 
     $plugin = new class() extends Plugin {
@@ -1142,6 +1089,7 @@ it('getInstalledVersion returns null when .sass-version file is empty', function
     $dir = sys_get_temp_dir() . '/sass-version-test-' . uniqid();
 
     mkdir($dir, 0777, true);
+
     file_put_contents($dir . '/.sass-version', '');
 
     $plugin = new class() extends Plugin {
@@ -1182,6 +1130,7 @@ it('downloadNativeSass removes old files and updates when version differs', func
     $targetDir = $baseDir . '/bin';
 
     mkdir($targetDir . '/src', 0777, true);
+
     file_put_contents($targetDir . '/.sass-version', '1.80.0');
     file_put_contents($targetDir . '/sass.bat', 'old');
     file_put_contents($targetDir . '/src/dart.exe', 'old');
@@ -1195,6 +1144,7 @@ it('downloadNativeSass removes old files and updates when version differs', func
     $zip->close();
 
     $zipContent = file_get_contents($zipPath);
+
     unlink($zipPath);
 
     $io       = mock(IOInterface::class);
@@ -1230,7 +1180,7 @@ it('downloadNativeSass removes old files and updates when version differs', func
             return 'x86_64';
         }
 
-        protected function getLatestVersion(): string
+        protected function getSassVersion(): string
         {
             return '1.99.0';
         }
@@ -1251,9 +1201,9 @@ it('downloadNativeSass removes old files and updates when version differs', func
             return trim((string) file_get_contents($versionFile)) ?: null;
         }
 
-        protected function downloadFile(string $url, string $targetPath): void
+        protected function fetchFileContent(string $url): string|false
         {
-            file_put_contents($targetPath, $this->fakeZipContent);
+            return $this->fakeZipContent;
         }
 
         protected function runInstall(IOInterface $io): void

@@ -43,7 +43,7 @@ it('merges method options with instance defaults', function (string $compilerCla
         includeSources: true,
         quietDeps: true,
         sourceMapPath: 'inline',
-        url: 'file:///virtual/default.scss',
+        url: 'https://example.test/virtual/default.scss',
         sourceFile: 'default.scss',
     ));
 
@@ -53,7 +53,7 @@ it('merges method options with instance defaults', function (string $compilerCla
             quietDeps: false,
             loadPaths: [],
             silenceDeprecations: [],
-            url: 'file:///virtual/override.scss',
+            url: 'https://example.test/virtual/override.scss',
             sourceFile: 'override.scss',
         ));
 
@@ -64,7 +64,7 @@ it('merges method options with instance defaults', function (string $compilerCla
             ->and($css)
             ->toContain('sourceMappingURL=data:application/json;base64,')
             ->and($map['sources'])
-            ->toBe(['file:///virtual/override.scss'])
+            ->toBe(['https://example.test/virtual/override.scss'])
             ->and($map)
             ->toHaveKey('sourcesContent');
     } finally {
@@ -176,7 +176,7 @@ it('gives url precedence in compatible inline source maps', function (string $co
         $css = $compiler->compileString('.box { color: red; }', new Options(
             includeSources: true,
             sourceMapPath: 'inline',
-            url: 'file:///virtual/contract.scss',
+            url: 'https://example.test/virtual/contract.scss',
             sourceFile: 'fallback.scss',
         ));
 
@@ -189,7 +189,7 @@ it('gives url precedence in compatible inline source maps', function (string $co
             ->and($map['version'])
             ->toBe(3)
             ->and($map['sources'])
-            ->toBe(['file:///virtual/contract.scss'])
+            ->toBe(['https://example.test/virtual/contract.scss'])
             ->and($map)
             ->toHaveKey('sourcesContent');
     } finally {

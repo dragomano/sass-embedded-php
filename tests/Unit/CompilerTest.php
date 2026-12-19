@@ -234,14 +234,14 @@ it('builds sass commands for supported platforms', function () {
     $compiler = new class() extends Compiler {
         public bool $windows = false;
 
-        protected function isWindows(): bool
-        {
-            return $this->windows;
-        }
-
         public function exposeSassCommand(): array
         {
             return $this->getSassCommand();
+        }
+
+        protected function isWindows(): bool
+        {
+            return $this->windows;
         }
     };
 
